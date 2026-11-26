@@ -33,11 +33,20 @@ ARG CONDA_VERSION=py313_26.9.4-0
 ARG MICROMAMBA_VERSION=2.3.2-0
 ARG NHC_VERSION=1.4.3
 
-FROM $PARENT_IMAGE AS builder
+FROM $PARENT_IMAGE AS ubuntu-base
 
-ARG LIBJSON_VERSION
 ARG DEBIAN_FRONTEND=noninteractive
 ARG APT_CACHE_BUST
+# Bootstrap the trust store before switching the Ubuntu mirrors to HTTPS.
+RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends ca-certificates
+RUN --mount=type=bind,source=build/distrust-ca-certificates.sh,target=/tmp/distrust-ca-certificates.sh \
+  /tmp/distrust-ca-certificates.sh && \
+  find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
+    -exec sed -Ei 's#http://((archive|security|ports)\.ubuntu\.com/)#https://\1#g' {} +
+
+FROM ubuntu-base AS builder
+
+ARG LIBJSON_VERSION
 RUN apt-get -qq update && \
   apt-get -qq install -y --no-install-recommends \
   adcli \
@@ -46,7 +55,6 @@ RUN apt-get -qq update && \
   autotools-dev \
   build-essential \
   bzip2 \
-  ca-certificates \
   cmake \
   curl \
   dialog \
@@ -113,10 +121,6 @@ RUN apt-get -qq update && \
   tini \
   unzip \
   xz-utils
-
-# Distrust root CAs implicated in the eMudhra intermediate CA compromise for build-time downloads
-RUN --mount=type=bind,source=build/distrust-ca-certificates.sh,target=/tmp/distrust-ca-certificates.sh \
-  /tmp/distrust-ca-certificates.sh
 
 # Build libjwt
 FROM builder AS libjwt-builder
@@ -282,20 +286,11 @@ RUN arch=$(dpkg --print-architecture) && \
   --remote-name https://github.com/coreweave/s5cmd/releases/download/v${S5CMD_VERSION}/s5cmd_${S5CMD_VERSION}_linux_${arch}.deb
 
 # Actual container artifact
-FROM $PARENT_IMAGE AS controller
+FROM ubuntu-base AS controller
 
-ARG DEBIAN_FRONTEND=noninteractive
 # Wait up to 60s for the dpkg/apt lock instead of failing immediately, to avoid
 # s6-managed apt operations racing each other for the lock at runtime.
 RUN echo 'DPkg::Lock::Timeout "60";' | tee /etc/apt/apt.conf.d/99timeout
-ARG APT_CACHE_BUST
-RUN apt-get -qq update && \
-  apt-get -qq install -y --no-install-recommends \
-  ca-certificates
-
-# Distrust root CAs implicated in the eMudhra intermediate CA compromise
-RUN --mount=type=bind,source=build/distrust-ca-certificates.sh,target=/tmp/distrust-ca-certificates.sh \
-  /tmp/distrust-ca-certificates.sh
 
 COPY --from=libnvidia /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 COPY --from=libnvidia /etc/apt/sources.list.d/nvidia-container-toolkit.list /etc/apt/sources.list.d/nvidia-container-toolkit.list
